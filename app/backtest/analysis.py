@@ -45,12 +45,22 @@ def _equity_drawdown_durations(equity_curve: list[float]) -> tuple[int, float]:
     return max_duration, ulcer
 
 
-def _default_grid(strategy_name: str) -> dict[str, list[Any]]:
+def default_parameter_grid(strategy_name: str) -> dict[str, list[Any]]:
     if strategy_name == "ema_crossover":
         return {"fast_period": [8, 12, 16], "slow_period": [21, 26, 34]}
     if strategy_name == "mean_reversion":
         return {"period": [14, 20, 30], "rsi_buy": [25.0, 30.0, 35.0]}
-    return {"lookback": [15, 20, 30], "min_atr_pct": [0.002, 0.003, 0.004]}
+    if strategy_name == "breakout":
+        return {"lookback": [15, 20, 30], "min_atr_pct": [0.002, 0.003, 0.004]}
+    if strategy_name == "volatility_breakout":
+        return {"atr_period": [10, 14, 20], "breakout_mult": [1.0, 1.2, 1.5], "exit_mult": [0.5, 0.7, 0.9]}
+    if strategy_name == "regime_filter":
+        return {"fast_period": [10, 20, 30], "slow_period": [40, 50, 80]}
+    raise ValueError(f"Unsupported strategy for optimization grid: {strategy_name}")
+
+
+# Backward-compatible private name used by older imports/tests.
+_default_grid = default_parameter_grid
 
 
 def trade_quality_diagnostics(trades: list[TradeRecord]) -> dict[str, float]:
@@ -89,7 +99,6 @@ def walk_forward_validation(
     test_size: int = 40,
     step_size: int = 20,
 ) -> list[FoldResult]:
-    # Adapt fold sizing for smaller deterministic datasets used in local tests/demo.
     n = len(candles)
     if n < train_size + test_size:
         if n < 12:
@@ -101,7 +110,7 @@ def walk_forward_validation(
     folds: list[FoldResult] = []
     start = 0
     fold_id = 1
-    grid = _default_grid(strategy_name)
+    grid = default_parameter_grid(strategy_name)
 
     while start + train_size + test_size <= len(candles):
         train_slice = candles[start : start + train_size]
@@ -115,7 +124,6 @@ def walk_forward_validation(
         inner_train = train_slice[:train_cut]
         inner_val = train_slice[train_cut:]
 
-        # tune on inner-train/inner-validation
         candidates = parameter_sensitivity(settings, strategy_name, inner_train, grid)
         top = candidates[:5] if len(candidates) >= 5 else candidates
         best_params: dict[str, Any] = {}
@@ -132,7 +140,6 @@ def walk_forward_validation(
                 best_score = score
                 best_params = params
 
-        # evaluate best params on test only
         strategy = build_strategy(strategy_name, **best_params)
         engine = BacktestEngine(settings, strategy)
         paper, curve = engine.run(test_slice)

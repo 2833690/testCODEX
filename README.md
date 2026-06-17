@@ -1,205 +1,146 @@
-# Reliable Crypto Bot (сначала paper trading)
+# Локальная платформа исследования и автоматизации крипто-стратегий
 
-Production-oriented фреймворк для алгоритмической торговли на Binance (по умолчанию) с архитектурой адаптеров для расширения под Bybit.
+Локальное приложение для исследования исторических данных, разработки стратегий, честного backtesting, walk-forward анализа, paper trading и безопасной подготовки к auto/live trading. Проект не обещает прибыль и не содержит «AI magic»: прибыльность — предмет исследования, а не гарантия.
 
-## Безопасные настройки по умолчанию
+## Принципы безопасности
 
-- **Режим по умолчанию: paper trading**.
-- **Live trading включается только feature-флагом и по умолчанию отключен**.
-- Никаких секретов в коде. Используйте переменные окружения из `.env`.
-- Бэктест учитывает **комиссии, спред, проскальзывание, задержку и частичное исполнение**.
-- Метрики стратегий рассчитываются после учета издержек и ранжируются по риск-скорректированной устойчивости.
-- Все входные ордера проходят обязательные риск-проверки.
+- Режим по умолчанию — **paper trading**.
+- Live trading отключён по умолчанию и требует явного feature-flag.
+- Реальные API-ключи не хранятся в репозитории.
+- Все входы проходят обязательный risk engine.
+- В performance reporting учитываются комиссии, спред, slippage, задержка и partial fills.
+- Исследование оценивается по drawdown, expectancy, Sortino/Sharpe/Calmar-like и устойчивости параметров, а не только по raw return.
 
 ## Архитектура
 
 ```text
 app/
-  api/            Эндпоинты FastAPI
-  config/         Настройки и валидация Pydantic
-  core/           Сборка и оркестрация бота
-  exchange/       Адаптеры CCXT + симуляция
-  data/           Загрузка OHLCV, валидация, абстракция feed/трансформации
-  strategies/     Чистые модули стратегий (без обращений к бирже)
-  risk/           Обязательные pre-trade риск-проверки и sizing
-  execution/      Преобразование signal -> order
-  portfolio/      Состояние портфеля/счета
-  backtest/       Движок бэктеста, метрики, исследовательская аналитика
-  paper/          Paper broker и оркестрация paper-джобы
-  models/         Общие типизированные доменные объекты
-  utils/          Логирование, индикаторы и утилиты рыночных режимов
-tests/
-  unit/
-  integration/
-scripts/
-  run_paper.py
-  run_backtest.py
+  api/            FastAPI API и встроенная legacy web-консоль
+  backtest/       backtest engine, метрики, walk-forward, stability/sensitivity
+  config/         Pydantic settings и safety validation
+  core/           сборка сервиса paper/research
+  data/           загрузка OHLCV, CSV import, очистка, ресемплинг, версии датасетов
+  exchange/       simulated exchange и CCXT adapter boundary
+  execution/      общий execution path для paper/backtest, live guard
+  models/         типизированные доменные модели
+  paper/          paper broker/job
+  portfolio/      учёт cash/equity/positions/trades
+  reports/        экспорт JSON/CSV/HTML
+  risk/           обязательные risk checks и sizing
+  storage/        локальное файловое хранилище JSONL/CSV
+  strategies/     чистые strategy modules
+  utils/          индикаторы, режимы рынка, logging
+ui/
+  streamlit_app.py Streamlit GUI с 11 вкладками
+docs/              русская документация
+storage/           локальные данные, отчёты, журналы
 ```
 
-## Исправленные результаты senior-quant аудита
+## Локальное хранение без БД
 
-### Сниженные скрытые риски
+Данные сохраняются только в файлы:
 
-- **Lookahead bias**: исполнения в бэктесте используют next-bar стиль с настраиваемой задержкой в барах.
-- **Риск утечки данных**: walk-forward фолды задаются явно и строго по времени.
-- **Нереалистичные исполнения**: модель издержек включает спред, проскальзывание, комиссии и ограничения частичных fill.
-- **Потеря сигналов из-за задержки**: pending-сигналы ставятся в очередь и исполняются только после созревания окна задержки (без перезаписи более поздними барами).
-- **Хрупкий sizing**: risk manager использует volatility-targeted масштабирование и проверку расстояния до стопа.
-- **Слабые risk-brakes**: порог confidence + cooldown в барах после серии убытков.
-- **Разрыв между research и execution**: общий путь execution/risk используется и в backtest, и в paper режиме.
-- Защитные проверки stop-loss/take-profit применяются на каждом новом баре до обработки сигнала.
-- **Корректный учет**: equity портфеля учитывает mark-to-market для открытых позиций, а realized PnL включает комиссии входа и выхода.
-- **Реалистичность издержек**: цены исполнения учитывают bid/ask сторону (покупка по ask, продажа по bid), затем проскальзывание и комиссии.
-- **Детерминированный аудит**: записи сделок в backtest/paper используют timestamp свечи, а не wall-clock время.
+- `storage/runs.jsonl` / `storage/runs.csv` — backtest/paper/research runs.
+- `storage/signals.jsonl` / `storage/signals.csv` — сигналы и объяснения.
+- `storage/trades.jsonl` / `storage/trades.csv` — сделки.
+- `storage/events.jsonl` / `storage/events.csv` — execution/risk audit events.
+- `storage/datasets/` — OHLCV datasets в Parquet, при недоступном parquet engine — CSV fallback.
+- `storage/reports/` — HTML/CSV/JSON отчёты.
 
-### Улучшения исследовательского качества
+PostgreSQL, MySQL, Redis, SQLite и облачная инфраструктура не требуются.
 
-- Утилита walk-forward валидации.
-- Разделение на train/validation/test.
-- Сканирование чувствительности параметров.
-- Учет рыночного режима и волатильности в стратегических решениях.
-- Риск-скорректированный рейтинг (`sortino_like`, `calmar_like`, drawdown-aware score).
-- Диагностика качества сделок (payoff ratio, средние win/loss).
-- Диагностика equity (ulcer index, длительность просадки, recovery factor).
-- Анализ стабильности на downsampled timeframe прокси.
+## Установка
 
-## API эндпоинты
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev,test]"
+cp .env.example .env
+```
 
-- `GET /` (отдает веб-консоль)
-- `GET /ui` (встроенная веб-консоль для paper/backtest/research действий)
-- `GET /ui/assets/*` (статические JS/CSS для веб-консоли)
-- `GET /assets/*` (альтернативный путь к статике для совместимости)
+## Запуск GUI
+
+```bash
+streamlit run ui/streamlit_app.py
+# или
+make gui
+```
+
+В GUI доступны вкладки:
+
+1. Dashboard
+2. Market Data
+3. Strategies
+4. Backtest
+5. Optimization
+6. Paper Trading
+7. Live Trading
+8. Risk Monitor
+9. Reports
+10. Settings
+11. Logs
+
+## Запуск API
+
+```bash
+uvicorn app.api.main:app --reload
+# или
+make api
+```
+
+Ключевые endpoint-ы:
+
 - `GET /health`
-- `GET /config`
 - `GET /strategies`
-- `GET /strategy`
-- `GET /market/latest`
-- `GET /signals/latest`
-- `GET /signals/history`
-- `GET /signals/persisted`
-- `GET /paper/status`
-- `GET /paper/runs`
-- `GET /positions`
-- `GET /trades`
-- `GET /metrics`
-- `GET /diagnostics`
-- `GET /events/audit`
-- `GET /favicon.ico`
-- `POST /paper/start?steps=5`
-- `POST /paper/stop`
 - `POST /backtest/run`
 - `GET /backtest/results`
-- `GET /reports/backtests/export?format=json|csv`
 - `POST /backtest/compare`
 - `POST /research/split`
 - `POST /research/walk-forward`
 - `POST /research/sensitivity`
 - `POST /research/stability`
+- `POST /paper/start?steps=5`
+- `GET /paper/status`
+- `GET /reports/backtests/export?format=json|csv`
 
-Все эндпоинты возвращают envelope-структуру:
-`{"status":"ok","message":"...","data":{...}}`.
+## Стратегии
 
-Встроенная веб-консоль (`/ui`) использует те же API, поэтому оператор может запускать paper trading, бэктесты и диагностику прямо из браузера без отдельного фронтенда.
+В реестре доступны:
 
-## Быстрый старт
+- `breakout` — trend following breakout.
+- `mean_reversion` — откат от экстремума к среднему.
+- `volatility_breakout` — импульсный пробой на расширении ATR.
+- `regime_filter` — стратегия с фильтром рыночного режима.
+- `ema_crossover` — legacy EMA crossover, оставлена для совместимости и сравнения.
+
+Каждая стратегия генерирует объяснимый `StrategySignal` с reason, key_features, stop/take-profit где применимо.
+
+## Типовой workflow
+
+1. Импортируйте OHLCV CSV во вкладке **Market Data**.
+2. Проверьте стратегию во вкладке **Strategies**.
+3. Запустите **Backtest** и оцените equity/drawdown/trade quality.
+4. Проведите **Optimization / walk-forward** через GUI-подсказки или API.
+5. Запустите **Paper Trading** и анализируйте `storage/signals.*`, `storage/trades.*`, `storage/events.*`.
+6. Экспортируйте отчёты во вкладке **Reports**.
+7. Рассматривайте live trading только после длительного paper-run и отдельного pre-live checklist.
+
+## Тестирование
 
 ```bash
-cp .env.example .env
-make install
-make paper
-make backtest
-make api
+pytest -q
 ```
-
-Для локальных/CI-прогонов тестов сначала установите пакет, затем тестовые зависимости:
-
-```bash
-pip install -e .
-pip install -e ".[test]"
-pytest
-```
-
-## Workflow бэктеста и research (безопасный по умолчанию)
-
-1. Подбирайте параметры кандидатов только на окнах train+validation.
-2. Оценивайте устойчивость стратегии только на test-фолдах.
-3. Анализируйте риск-скорректированный рейтинг, а не только сырую доходность.
-4. Проверяйте диагностику (`payoff_ratio`, `ulcer_index`, длительность просадки).
-5. Перед любым рассмотрением live режима проводите extended paper trading.
-
-## Workflow оператора (paper-first)
-
-1. Настройте `.env` из `.env.example` и оставьте `TRADING__MODE=paper`.
-2. Запустите `make backtest` и проверьте:
-   - риск-скорректированные метрики,
-   - диагностику просадки,
-   - распределение сделок/серий,
-   - breakdown по рыночным режимам.
-3. Запустите `make paper` и мониторьте:
-   - `/signals/latest`, `/signals/persisted`,
-   - `/diagnostics`,
-   - `/events/audit`.
-4. Экспортируйте историю прогонов через `/reports/backtests/export?format=csv` для сравнения.
-
-## Хранение данных и explainability
-
-- Прогоны, сигналы, сделки и события execution-аудита сохраняются в SQLite (`STORAGE__SQLITE_PATH`).
-- Каждый сигнал входа/выхода содержит:
-  - имя стратегии,
-  - направление,
-  - confidence,
-  - ключевые триггер-фичи,
-  - базу stop-loss,
-  - условие invalidation,
-  - короткое человекочитаемое объяснение.
-
-## Оставшийся риск переобучения
-
-- Многократная проверка большого числа комбинаций параметров на одном и том же историческом сэмпле может переобучать.
-- Downsampled timeframe прокси не заменяют полностью независимые рыночные режимы.
-- Текущий датасет малый и ближе к synthetic; production research требует более длинной и чистой рыночной истории.
-
-## Внешние предпосылки
-
-- Поддержка API бирж зависит от официальных реализаций `ccxt`.
-- Параметры издержек настраиваемые, по умолчанию консервативные; калибруйте под символ/площадку.
-- Модель funding/borrow cost пока не реализована (базовый spot-подход).
-
-## Статус live trading
-
-Live execution намеренно заглушен и заблокирован, пока явно не включено:
-
-- `TRADING__LIVE_TRADING_ENABLED=true`
-- `TRADING__MODE=live`
-
-### Обязательный pre-live чеклист (авто-аппрув не реализован)
-
-- Проверить соблюдение lot/tick/min-notional ограничений биржи на реальных метаданных рынка.
-- Проверить устойчивое восстановление жизненного цикла ордеров после рестартов.
-- Проверить kill-switch и circuit-breaker в аварийных сценариях.
-- Проверить timeout/retry поведение при сбоях биржи и частичной доступности.
-- Проверить предположения модели издержек (fees/slippage/spread/funding) на production-подобных данных.
-- Проверить лимиты capacity/impact и контроль просадки на длинных paper-прогонах.
 
 ## Ограничения
 
-- Пример data feed — CSV-симуляция для детерминированной разработки.
-- WebSocket streaming пока отсутствует.
-- Валидация min-lot и min-notional из рыночных спецификаций биржи пока не реализована.
-- Задержка моделируется в барах, а не в миллисекундах; микроструктурная позиция в очереди не моделируется.
-- Модель partial-fill эвристическая и не основана на снимках глубины стакана.
-- Funding, borrow costs и overnight financing пока не моделируются.
+- Live execution намеренно защищён feature-flag и не является production-ready.
+- Market impact/очередь в стакане моделируются упрощённо.
+- Funding/open interest зависят от поддержки конкретной биржи и CCXT adapter.
+- GUI оптимизации пока делает основной emphasis на API-backed workflow, а не на полноценный визуальный optimizer-конструктор.
 
-## Следующие безопасные шаги
+## Roadmap v2
 
-1. Добавить валидацию рыночных правил биржи (lot size, tick size, min notional).
-2. Добавить health checks live feed + stale data circuit breaker.
-3. Добавить более крупные мультисимвольные исторические датасеты с жестким train/validation/test протоколом.
-4. Добавить stress-тесты capacity/impact до live deployment.
-5. Добавить более богатую аналитику длительности сделок на event-level данных.
-
-## Оценка готовности к эксплуатации
-
-- **Безопасно для research:** Да, при консервативных предпосылках и явных предупреждениях о переобучении.
-- **Безопасно для paper trading:** Да, для контролируемых dry-run; мониторьте диагностику и логи отклоненных сделок.
-- **Пока не безопасно для live trading:** Да. Отсутствуют enforcement биржевых правил, полноценный устойчивый аудит и более глубокое моделирование market impact/funding.
+- Реальные exchange metadata checks: tick size, lot size, min notional.
+- Расширенная модель funding/open interest и multi-symbol portfolio risk.
+- Более глубокий UI для heatmaps, Monte Carlo и stress testing.
+- Browser-based e2e smoke tests для GUI.

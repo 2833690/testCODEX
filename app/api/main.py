@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.backtest.analysis import (
     equity_curve_diagnostics,
+    default_parameter_grid,
     parameter_sensitivity,
     stability_analysis,
     trade_quality_diagnostics,
@@ -28,13 +29,13 @@ from app.core.service import build_bot_service
 from app.data.transforms import downsample_candles
 from app.exchange.simulated import SimulatedExchangeAdapter
 from app.paper.job import PaperTradingJob
-from app.storage import SqliteRepository
+from app.storage import LocalFileRepository
 from app.strategies.registry import STRATEGY_BUILDERS, build_strategy
 from app.utils.logging import configure_logging
 
 configure_logging()
 settings = get_settings()
-repository = SqliteRepository(settings.storage.sqlite_path)
+repository = LocalFileRepository(settings.storage.storage_dir)
 
 
 def _audit_event(event_type: str, status: str, details: dict) -> None:
@@ -267,7 +268,7 @@ def list_audit_events(limit: int = 100) -> dict:
 def compare_backtests() -> dict:
     candles = exchange.fetch_ohlcv(settings.strategy.symbol, settings.strategy.timeframe, limit=500)
     splits = split_walk_forward(candles)
-    universe = ["ema_crossover", "mean_reversion", "breakout"]
+    universe = ["ema_crossover", "mean_reversion", "breakout", "volatility_breakout", "regime_filter"]
     metrics_by_strategy: dict[str, dict[str, float]] = {}
 
     for name in universe:
@@ -295,12 +296,7 @@ def research_walk_forward() -> dict:
 @app.post("/research/sensitivity")
 def research_sensitivity() -> dict:
     candles = exchange.fetch_ohlcv(settings.strategy.symbol, settings.strategy.timeframe, limit=500)
-    if settings.strategy.name == "ema_crossover":
-        grid = {"fast_period": [8, 12, 16], "slow_period": [21, 26, 34]}
-    elif settings.strategy.name == "mean_reversion":
-        grid = {"period": [14, 20, 30], "rsi_buy": [25.0, 30.0, 35.0]}
-    else:
-        grid = {"lookback": [15, 20, 30], "min_atr_pct": [0.002, 0.003, 0.004]}
+    grid = default_parameter_grid(settings.strategy.name)
     rows = parameter_sensitivity(settings, settings.strategy.name, candles, grid)
     payload = {"top": rows[:5], "count": len(rows)}
     repository.save_run("sensitivity", strategy.name, settings.strategy.symbol, settings.strategy.timeframe, payload)
